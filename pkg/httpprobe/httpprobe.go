@@ -48,7 +48,7 @@ type Args struct {
 // Probe performs an HTTP GET request to the specified URL and returns an error if the request fails or if the response status code is not in the 2xx range.
 func Probe(args Args) error {
 	u := normalizeURL(args.URL)
-	debugf := func(msg string, attrs ...any) {}
+	debugf := func(string, ...any) {}
 	if args.Debug {
 		debugf = slog.Default().Debug
 	}
