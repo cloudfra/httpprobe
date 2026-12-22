@@ -38,13 +38,29 @@ ifeq ($(origin LINUX_PLATFORMS),undefined)
 LINUX_PLATFORMS = linux/386 linux/amd64 linux/arm/v5 linux/arm/v6 linux/arm/v7 linux/arm64 linux/loong64 linux/s390x linux/ppc64 linux/ppc64le linux/riscv64 linux/mips64le linux/mips linux/mipsle linux/mips64
 endif
 ifeq ($(origin ANDROID_PLATFORMS),undefined)
-ANDROID_PLATFORMS = android/arm64 # android/386 android/amd64 android/arm android/arm/v5 android/arm/v6 android/arm/v7
+# android/386, android/amd64 and android/arm require cgo external linking with
+# the Android NDK (see ANDROID_NDK in Makefile_toolchain.mk), which is only
+# wired up for linux/amd64 hosts. The NDK targets ARMv7 and newer
+# (armeabi-v7a), so android/arm/v5 and v6 can't be built.
+ifeq ($(ENABLE_MOBILE_BUILDS), 1)
+ifeq ($(HOST_PLATFORM),linux_amd64)
+ANDROID_PLATFORMS = android/arm64 android/386 android/amd64 android/arm/v7
+else
+ANDROID_PLATFORMS = android/arm64
+endif
 endif
 ifeq ($(origin WINDOWS_PLATFORMS),undefined)
-WINDOWS_PLATFORMS = windows/386 windows/amd64 windows/arm64 # windows/arm/v5 windows/arm/v6 windows/arm/v7
+WINDOWS_PLATFORMS = windows/386 windows/amd64 windows/arm64
 endif
 ifeq ($(origin IOS_PLATFORMS),undefined)
-IOS_PLATFORMS = # ios/amd64 ios/arm64
+# ios/amd64 (the simulator) links without cgo as a non-PIE executable (see
+# GO_BUILD_FLAGS below). ios/arm64 requires cgo with Xcode's clang and the
+# iOS SDK, so it needs a macOS host and isn't built.
+IOS_PLATFORMS = ios/amd64
+endif
+else
+ANDROID_PLATFORMS = 
+IOS_PLATFORMS =
 endif
 ifeq ($(origin DARWIN_PLATFORMS),undefined)
 DARWIN_PLATFORMS = darwin/amd64 darwin/arm64
@@ -59,7 +75,7 @@ ifeq ($(origin NETBSD_PLATFORMS),undefined)
 NETBSD_PLATFORMS = netbsd/amd64 netbsd/arm64 netbsd/386 netbsd/arm/v5 netbsd/arm/v6 netbsd/arm/v7
 endif
 ifeq ($(origin OPENBSD_PLATFORMS),undefined)
-OPENBSD_PLATFORMS = openbsd/386 openbsd/amd64 openbsd/arm/v5 openbsd/arm/v6 openbsd/arm/v7 openbsd/arm64 # openbsd/mips64
+OPENBSD_PLATFORMS = openbsd/386 openbsd/amd64 openbsd/arm/v5 openbsd/arm/v6 openbsd/arm/v7 openbsd/arm64 openbsd/ppc64 openbsd/riscv64
 endif
 ifeq ($(origin PLAN9_PLATFORMS),undefined)
 PLAN9_PLATFORMS = plan9/386 plan9/amd64 plan9/arm/v5 plan9/arm/v6 plan9/arm/v7
@@ -70,6 +86,9 @@ endif
 ifeq ($(origin JS_PLATFORMS),undefined)
 JS_PLATFORMS = js/wasm
 endif
+ifeq ($(origin WASIP1_PLATFORMS),undefined)
+WASIP1_PLATFORMS = wasip1/wasm
+endif
 ifeq ($(origin ILLUMOS_PLATFORMS),undefined)
 ILLUMOS_PLATFORMS = illumos/amd64
 endif
@@ -78,7 +97,7 @@ AIX_PLATFORMS = aix/ppc64
 endif
 MAIN_PLATFORMS = windows/amd64 linux/amd64 linux/arm64
 RELEASE_PLATFORMS = linux/amd64 linux/arm64 windows/amd64 windows/arm64 darwin/arm64
-NICHE_PLATFORMS = $(JS_PLATFORMS) $(ILLUMOS_PLATFORMS) $(AIX_PLATFORMS) $(ANDROID_PLATFORMS) $(DARWIN_PLATFORMS) $(IOS_PLATFORMS) $(DRAGONFLY_PLATFORMS) $(FREEBSD_PLATFORMS) $(NETBSD_PLATFORMS) $(OPENBSD_PLATFORMS) $(PLAN9_PLATFORMS) $(SOLARIS_PLATFORMS)
+NICHE_PLATFORMS = $(JS_PLATFORMS) $(WASIP1_PLATFORMS) $(ILLUMOS_PLATFORMS) $(AIX_PLATFORMS) $(ANDROID_PLATFORMS) $(DARWIN_PLATFORMS) $(IOS_PLATFORMS) $(DRAGONFLY_PLATFORMS) $(FREEBSD_PLATFORMS) $(NETBSD_PLATFORMS) $(OPENBSD_PLATFORMS) $(PLAN9_PLATFORMS) $(SOLARIS_PLATFORMS)
 ALL_PLATFORMS = $(LINUX_PLATFORMS) $(WINDOWS_PLATFORMS) $(NICHE_PLATFORMS)
 
 MAIN_BINARIES = $(foreach app,$(ALL_APPS),$(foreach platform,$(MAIN_PLATFORMS),build/bin/$(platform)/$(app)$(if $(findstring windows,$(platform)),.exe,)))
@@ -124,6 +143,13 @@ build/packages/release.tar.gz: $(RELEASE_BINARIES)
 	cd "$(REPOSITORY_ROOT)/build/release/"; tar -cvf - * | gzip -9 - > "$(REPOSITORY_ROOT)/$@"
 	touch "$(REPOSITORY_ROOT)/$@"
 
+# Release binaries are downloaded over a network, so the release attaches a
+# checksum list naming them. Build it after the tarball above: that recipe
+# packs every file in build/release/, so a SHA256SUMS written first would
+# end up inside the archive that does not list it.
+build/release/SHA256SUMS: $(RELEASE_BINARIES)
+	cd "$(REPOSITORY_ROOT)/build/release/"; sha256sum $(notdir $(RELEASE_BINARIES)) > SHA256SUMS
+
 build/packages/all-binaries.tar.gz: $(ALL_BINARIES)
 	mkdir -p "$(dir $@)"
 	cd "$(REPOSITORY_ROOT)/build/bin/"; tar -cvf - * | gzip -9 - > "$(REPOSITORY_ROOT)/$@"
@@ -132,11 +158,27 @@ build/packages/all-binaries.tar.gz: $(ALL_BINARIES)
 ifeq ($(CODESIGN_CERT)|$(CODESIGN_KEY),build/certs/codesign.crt|build/certs/codesign.key)
 build/certs/codesign.crt build/certs/codesign.key &: $(CERTTOOL)
 	mkdir -p "$(dir $(CODESIGN_CERT))"
-	"$(TOOLCHAIN_BIN)/certtool$(EXE)" --code-sign --target=linux --public-certificate="$(CODESIGN_CERT)" --private-key="$(CODESIGN_KEY)"
+	"$(CERTTOOL)" --code-sign --target=linux --public-certificate="$(CODESIGN_CERT)" --private-key="$(CODESIGN_KEY)"
 endif
 
+# Binaries are built without cgo unless a platform needs it. GO_BUILD_ENV and
+# GO_BUILD_FLAGS are overridden per platform below.
+GO_BUILD_ENV = CGO_ENABLED=0
+GO_BUILD_FLAGS =
+
+# These Android ports require external linking, so they build with cgo and
+# the NDK's clang for the target (CC), and depend on the NDK download.
+build/bin/android/386/%: GO_BUILD_ENV = CGO_ENABLED=1 CC="$(ANDROID_NDK_BIN)/i686-linux-android$(ANDROID_API)-clang"
+build/bin/android/amd64/%: GO_BUILD_ENV = CGO_ENABLED=1 CC="$(ANDROID_NDK_BIN)/x86_64-linux-android$(ANDROID_API)-clang"
+build/bin/android/arm/%: GO_BUILD_ENV = CGO_ENABLED=1 CC="$(ANDROID_NDK_BIN)/armv7a-linux-androideabi$(ANDROID_API)-clang"
+$(foreach app,$(ALL_APPS),build/bin/android/386/$(app) build/bin/android/amd64/$(app) build/bin/android/arm/v7/$(app)): $(ANDROID_NDK_CLANG)
+
+# Go defaults to a PIE binary on iOS, which needs cgo external linking; a
+# plain executable links internally.
+build/bin/ios/amd64/%: GO_BUILD_FLAGS = -buildmode=exe
+
 build/bin/%: $(ASSETS)
-	GOOS=$(word 3, $(subst /, ,$(dir $@))) GOARCH=$(word 4, $(subst /, ,$(dir $@))) GOARM=$(subst v,,$(word 5, $(subst /, ,$(dir $@)))) CGO_ENABLED=0 $(GO) build -ldflags="-X '$(GO_PACKAGE)/internal.version=$(VERSION)' -X '$(GO_PACKAGE)/internal.buildstamp=$(BUILD_DATE)'" -o "$(REPOSITORY_ROOT)/$@" cmd/$(basename $(notdir $@))/$(basename $(notdir $@)).go
+	GOOS=$(word 3, $(subst /, ,$(dir $@))) GOARCH=$(word 4, $(subst /, ,$(dir $@))) GOARM=$(subst v,,$(word 5, $(subst /, ,$(dir $@)))) $(GO_BUILD_ENV) $(GO) build $(GO_BUILD_FLAGS) -ldflags="-X '$(GO_PACKAGE)/internal.version=$(VERSION)' -X '$(GO_PACKAGE)/internal.buildstamp=$(BUILD_DATE)'" -o "$(REPOSITORY_ROOT)/$@" cmd/$(basename $(notdir $@))/$(basename $(notdir $@)).go
 	touch "$(REPOSITORY_ROOT)/$@"
 
 build/bin/js/wasm/%.html: build/bin/js/wasm/% build/bin/js/wasm/wasm_exec.js
@@ -154,54 +196,76 @@ wasm-binaries: $(WASM_BINARIES)
 lint: lint-go lint-terraform lint-docker lint-yaml lint-shell lint-markdown lint-vuln
 
 ifneq ($(wildcard install/terraform),)
-lint-terraform: build/toolchain/bin/terraform$(EXE) build/toolchain/bin/tflint$(EXE) build/toolchain/bin/trivy$(EXE)
-	$(IGNORE_LINT_CHECK)(cd "$(REPOSITORY_ROOT)/install/terraform"; "$(REPOSITORY_ROOT)/build/toolchain/bin/terraform$(EXE)" fmt .)
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/tflint$(EXE)" --init --chdir install/terraform
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/tflint$(EXE)" --chdir install/terraform
+lint-terraform: $(TERRAFORM) $(TFLINT) $(TRIVY)
+	$(IGNORE_LINT_CHECK)(cd "$(REPOSITORY_ROOT)/install/terraform"; "$(TERRAFORM)" fmt .)
+	$(IGNORE_LINT_CHECK)"$(TFLINT)" --init --chdir install/terraform
+	$(IGNORE_LINT_CHECK)"$(TFLINT)" --chdir install/terraform
 	# tflint covers style/correctness, not security misconfigurations (overly
 	# permissive IAM, public storage buckets, missing encryption, etc.) -
 	# trivy config (successor to the now-maintenance-mode tfsec, folded into
 	# trivy) covers that instead, reusing the same tool already pinned for
 	# image scanning rather than adding a second, redundant IaC scanner.
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/trivy$(EXE)" config --severity HIGH,CRITICAL --exit-code 1 "$(REPOSITORY_ROOT)/install/terraform"
+	$(IGNORE_LINT_CHECK)"$(TRIVY)" config --severity HIGH,CRITICAL --exit-code 1 "$(REPOSITORY_ROOT)/install/terraform"
 else
 lint-terraform:
 endif
 
-lint-go: build/toolchain/bin/golangci-lint$(EXE) build/toolchain/bin/gofumpt$(EXE) build/toolchain/bin/revive$(EXE)
+# LINT_GOOS lists the GOOS values lint-go analyzes ./... under, one pass each.
+# golangci-lint and revive resolve build constraints through the host's build
+# context, so on Linux they never parse the source named for another platform.
+# This template has no platform-suffixed Go files yet, so the extra pass only
+# rechecks the files the first pass already saw. It is here because the Windows
+# job no longer runs a linter: a consumer that adds _windows.go source gets it
+# checked by the Linux job instead of never being checked at all. Listing every
+# platform CI builds on lets one job lint the whole tree. GOARCH is left at the
+# host's because build constraints are matched on GOOS alone, and a Windows host
+# lists windows once.
+#
+# The formatters ahead of the loop need no pass per GOOS because they never
+# resolve a build context: go fmt hands gofmt pkg.InternalAllGoFiles(), which
+# includes the files that build constraints exclude, and gofumpt and
+# golangci-lint fmt walk files. Planting a misindented _windows.go on a Linux
+# host shows all three rewriting it.
+LINT_GOOS ?= $(sort $(HOST_OS) windows)
+
+lint-go: $(GOLANGCI_LINT) $(GOFUMPT) $(REVIVE)
 	$(IGNORE_LINT_CHECK)$(GO) fmt ./...
 	$(IGNORE_LINT_CHECK)$(GO) mod verify
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/gofumpt$(EXE)" -l -w .
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/golangci-lint$(EXE)" fmt ./...
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/golangci-lint$(EXE)" run ./...
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/revive$(EXE)" -set_exit_status -exclude=build/... ./...
+	$(IGNORE_LINT_CHECK)"$(GOFUMPT)" -l -w .
+	$(IGNORE_LINT_CHECK)"$(GOLANGCI_LINT)" fmt ./...
+	$(IGNORE_LINT_CHECK)for goos in $(LINT_GOOS); do \
+		GOOS=$$goos "$(GOLANGCI_LINT)" run ./... || exit 1; \
+		GOOS=$$goos "$(REVIVE)" -set_exit_status -exclude=build/... ./... || exit 1; \
+	done
 
-lint-docker: build/toolchain/bin/hadolint$(EXE)
-	$(IGNORE_LINT_CHECK)$(FIND) cmd -iname 'Dockerfile*' -exec "$(REPOSITORY_ROOT)/build/toolchain/bin/hadolint$(EXE)" --ignore=DL3066 {} +
+lint-docker: $(HADOLINT)
+	$(IGNORE_LINT_CHECK)$(FIND) cmd -iname 'Dockerfile*' -exec "$(HADOLINT)" --ignore=DL3066 {} +
 
-lint-yaml: build/toolchain/bin/actionlint$(EXE) build/toolchain/bin/shellcheck$(EXE)
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/actionlint$(EXE)" -shellcheck="$(REPOSITORY_ROOT)/build/toolchain/bin/shellcheck$(EXE)" -config-file "$(REPOSITORY_ROOT)/.github/actionlint.yaml"
+lint-yaml: $(ACTIONLINT) $(SHELLCHECK)
+	$(IGNORE_LINT_CHECK)"$(ACTIONLINT)" -shellcheck="$(SHELLCHECK)" -config-file "$(REPOSITORY_ROOT)/.github/actionlint.yaml"
 
-lint-shell: build/toolchain/bin/shellcheck$(EXE)
+lint-shell: $(SHELLCHECK)
 	$(IGNORE_LINT_CHECK)@scripts="$$($(FIND) . -name '*.sh' -not -path './third_party/*' -not -path './build/*' -not -path '*/testassets/*')"; \
 	shellcheck_exclude=""; \
 	if [ "$(OS)" = "Windows_NT" ]; then shellcheck_exclude="--exclude=SC1009,SC1017,SC1044,SC1072,SC1073"; fi; \
-	if [ -n "$$scripts" ]; then "$(REPOSITORY_ROOT)/build/toolchain/bin/shellcheck$(EXE)" $$shellcheck_exclude $$scripts; fi
+	if [ -n "$$scripts" ]; then "$(SHELLCHECK)" $$shellcheck_exclude $$scripts; fi
 
 # RUMDL_IGNORE is an optional comma-separated list of extra globs to exclude.
 RUMDL_EXCLUDE = third_party/**,build/**$(if $(RUMDL_IGNORE),$(COMMA)$(RUMDL_IGNORE))
 
-lint-markdown: build/toolchain/bin/rumdl$(EXE)
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/rumdl$(EXE)" check --exclude "$(RUMDL_EXCLUDE)" .
+# --fix rewrites what rumdl can fix mechanically (e.g. table alignment), like
+# lint-go does with gofumpt, and still fails on anything it can't fix.
+lint-markdown: $(RUMDL)
+	$(IGNORE_LINT_CHECK)"$(RUMDL)" check --fix --exclude "$(RUMDL_EXCLUDE)" .
 
-lint-vuln: build/toolchain/bin/govulncheck$(EXE)
-	$(IGNORE_LINT_CHECK)"$(REPOSITORY_ROOT)/build/toolchain/bin/govulncheck$(EXE)" ./...
+lint-vuln: $(GOVULNCHECK)
+	$(IGNORE_LINT_CHECK)"$(GOVULNCHECK)" ./...
 
 bench: $(TEST_ASSETS)
 	$(GO) test -bench=. -benchmem -tags testing ${SOURCE_DIRS}
 
-benchmark.html: $(TEST_ASSETS) build/toolchain/bin/vizb$(EXE)
-	$(GO) test -json -bench=. -benchmem -tags testing ${SOURCE_DIRS} | build/toolchain/bin/vizb$(EXE) -o benchmark.html
+benchmark.html: $(TEST_ASSETS) $(VIZB)
+	$(GO) test -json -bench=. -benchmem -tags testing ${SOURCE_DIRS} | "$(VIZB)" -o benchmark.html
 
 test: test-go test-tf
 
@@ -212,39 +276,48 @@ test-deflake: $(TEST_ASSETS)
 	CGO_ENABLED=1 $(GO) test -shuffle=on -tags testing $(GO_RACE) ${SOURCE_DIRS} -cover -count $(GO_TEST_COUNT) -test.short
 
 ifneq ($(wildcard install/terraform),)
-test-tf: build/toolchain/bin/terraform$(EXE) $(TEST_ASSETS)
+test-tf: $(TERRAFORM) $(TEST_ASSETS)
 	# -backend=false: main.tftest.hcl mocks the providers and never touches
 	# real state, so there's no need to configure the (real, per-environment)
 	# GCS backend just to run tests.
-	(cd "$(REPOSITORY_ROOT)/install/terraform/"; "$(REPOSITORY_ROOT)/build/toolchain/bin/terraform$(EXE)" init -backend=false)
-	(cd "$(REPOSITORY_ROOT)/install/terraform/"; "$(REPOSITORY_ROOT)/build/toolchain/bin/terraform$(EXE)" test)
+	(cd "$(REPOSITORY_ROOT)/install/terraform/"; "$(TERRAFORM)" init -backend=false)
+	(cd "$(REPOSITORY_ROOT)/install/terraform/"; "$(TERRAFORM)" test)
 else
 test-tf:
 endif
 
-coverage.txt: $(ASSETS)
-	for sfile in ${SOURCE_DIRS} ; do \
-		go test -race "$$sfile" -coverprofile=package.coverage -covermode=atomic; \
-		if [ -f package.coverage ]; then \
-			cat package.coverage >> coverage.txt; \
-			$(RM) package.coverage; \
-		fi; \
-	done; \
-	sed -i '2,$${/mode: /d;}' $@
+# One go test for every package rather than one per package: cross-package
+# coverage is off, so each per-package profile only ever held its own package,
+# which is exactly what a batched run writes. Going serial paid for a separate
+# race-instrumented build, link and test-binary startup for every package.
+coverage.txt: $(ASSETS) testassets
+	$(GO) test -tags testing $(GO_RACE) ${SOURCE_DIRS} -cover -covermode=atomic -count=1 -coverprofile=$@
 
-coverage.xml: coverage.txt build/toolchain/bin/gocover-cobertura$(EXE)
-	"$(REPOSITORY_ROOT)/build/toolchain/bin/gocover-cobertura$(EXE)" < $< > $@
-
+# Only the modules go.mod already pins: a build - CI above all - has to get the
+# dependency set the code was written against, never a newer one.
 deps:
+	$(GO_WITH_PROXY) mod download
+
+# Moves every module to its newest release. Separate from deps because an
+# upgrade is a deliberate act of its own, not something a build should do on
+# the side.
+upgrade-deps:
 	$(GO_WITH_PROXY) get -u ./...
 	$(GO_WITH_PROXY) mod tidy
 	$(GO_WITH_PROXY) mod download
 
 clean:
 	rm -f coverage.txt
-	-chmod -R +w build/
-	rm -rf build/
-	rm -rf output/
+	-@if [ -n build/ ]; then chmod -R +w build/; rm -rf build/; fi
+	@if [ -n output/ ]; then rm -rf output/; fi
+	@if [ -n "$(strip $(ASSETS))" ]; then rm -rf $(ASSETS); fi
+	@if [ -n "$(strip $(TEST_ASSETS))" ]; then rm -rf $(TEST_ASSETS); fi
+
+# Empties the toolchain cache, which `clean` leaves alone when TOOLCHAIN_CACHE
+# points outside build/. The next `make tools` installs every pinned release
+# again; use it to reclaim space from superseded versions.
+clean-cache:
+	-@if [ -n "$(strip $(TOOLCHAIN_CACHE))" ]; then chmod -R +w "$(TOOLCHAIN_CACHE)"; rm -rf "$(TOOLCHAIN_CACHE)"; fi
 
 presubmit: no-sudo tools assets testassets lint all test-deflake release-binaries
 
@@ -264,9 +337,9 @@ scan-images: $(ALL_SCAN_IMAGES)
 # runs - so there's nothing there for trivy to scan. This target does its own
 # single-arch --load build purely so trivy has a local image to scan,
 # independent of the release push pipeline.
-scan-image-%: build/bin/linux/amd64/% build/toolchain/bin/trivy$(EXE) ensure-builder
+scan-image-%: build/bin/linux/amd64/% $(TRIVY) ensure-builder
 	$(DOCKER) buildx build $(DOCKER_EXTRA_FLAGS) --platform linux/amd64 --build-arg BINARY_PATH=$< $(DOCKER_LABEL_ARGS) --build-arg BINARY_NAME=$* -f cmd/$*/Dockerfile -t $(REGISTRY)/$*:$(TAG)-scan --load .
-	"$(REPOSITORY_ROOT)/build/toolchain/bin/trivy$(EXE)" image --severity HIGH,CRITICAL --exit-code 1 $(REGISTRY)/$*:$(TAG)-scan
+	"$(TRIVY)" image --severity HIGH,CRITICAL --exit-code 1 $(REGISTRY)/$*:$(TAG)-scan
 
 ALL_IMAGES = $(foreach app,$(ALL_APPS),$(REGISTRY)/$(app))
 # https://github.com/docker-library/official-images#architectures-other-than-amd64
@@ -343,9 +416,17 @@ system-info:
 	@uname -a
 	@echo ""
 	@echo "Storage Metrics"
-	@df -h
+	@# df waits forever on a mount that stopped answering, which held a CI runner
+	@# for its whole 20 minutes twice, so it gets 10 s.
+	@# Windows has its own timeout, which only waits, so it keeps plain df. A host
+	@# with no timeout at all (macOS) keeps plain df for the same reason.
+	@if [ "$(OS)" != "Windows_NT" ] && command -v timeout >/dev/null 2>&1; then \
+		timeout 10 df -h || echo "df gave up after 10 s: a mount on this machine isn't answering"; \
+	else \
+		df -h; \
+	fi
 
 sync-upstream:
 	-git fetch origin; git add -A; git commit -m"Save pending changes."; git rebase -i origin/main
 
-.PHONY: tools all assets testassets protos windows-binaries release-binaries wasm-binaries lint lint-terraform lint-go lint-docker lint-yaml lint-shell lint-markdown lint-vuln bench test test-go test-deflake test-tf deps clean presubmit ensure-builder docker-images scan-images images linux-images windows-images no-sudo system-info sync-upstream
+.PHONY: tools all assets testassets protos windows-binaries release-binaries wasm-binaries lint lint-terraform lint-go lint-docker lint-yaml lint-shell lint-markdown lint-vuln bench test test-go test-deflake test-tf deps upgrade-deps clean clean-cache presubmit ensure-builder docker-images scan-images images linux-images windows-images no-sudo system-info sync-upstream
