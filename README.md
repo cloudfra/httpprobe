@@ -33,14 +33,14 @@ curl -o httpprobe -O -L https://github.com/cloudfra/httpprobe/releases/download/
 
 ## Downloads
 
-| OS      | Arch  | Link                                                                                                                                                                                                    |
-| ------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Linux   | amd64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64`                                                                                                             |
-| Linux   | arm   | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm`                                                                                                               |
-| Linux   | arm64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm64`                                                                                                             |
-| Windows | amd64 | `$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri "https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64.exe" -OutFile "httpprobe-amd64.exe" -UseBasicParsing` |
-| macOS   | amd64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64-darwin`                                                                                                      |
-| macOS   | arm64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm64-darwin`                                                                                                      |
+|   OS   | Arch  | Link
+|--------|-------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+|Linux   | amd64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64`
+|Linux   | arm   | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm`
+|Linux   | arm64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm64`
+|Windows | amd64 | `$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri "https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64.exe" -OutFile "httpprobe-amd64.exe" -UseBasicParsing`
+|macOS   | amd64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-amd64-darwin`
+|macOS   | arm64 | `curl -O -L https://github.com/cloudfra/httpprobe/releases/download/v0.5.0/httpprobe-arm64-darwin`
 
 ## Docker Images
 
